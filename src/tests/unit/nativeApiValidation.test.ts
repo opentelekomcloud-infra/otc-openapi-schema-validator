@@ -215,7 +215,79 @@ test("native XML export preserves original lines, selected-rule failures, title 
         xml: expect.stringContaining("Line 5:"),
     }));
     expect(jest.mocked(reportPortalClient.importLaunch).mock.calls[0][0].xml).toContain('status="FAIL"');
-    expect(res.json).toHaveBeenCalledWith({ success: true, launch: { id: "native-launch" }, conversion: { converted: false } });
+    expect(res.json).toHaveBeenCalledWith({
+        success: true, launch: { id: "native-launch" }, conversion: { converted: false },
+        statistics: {
+            status: "FAILED", total_rules: 2, passed_rules: 1, failed_rules: 1, skipped_rules: 0, total_issues: 1,
+        },
+    });
+});
+
+describe("validation response statistics", () => {
+    const skipId = "BAS-080-01-2507-2507-M";
+    const successId = "STC-010-01-2507-2507-M-2";
+    const content = "swagger: '2.0'\ninfo: {title: Statistics, version: v1}\npaths:\n  /one:\n    get:\n      responses: {'400': {description: Bad request}}\n  /two:\n    get:\n      responses: {'400': {description: Bad request}}\n";
+    test.each([undefined, "xml"] as const)("mode %s counts unique failed rules, every issue and manual/baseline skips", async (exportMode) => {
+        jest.mocked(fetchRepoMap).mockResolvedValue(null);
+        const res = await request(validate, {
+            file_content: content, auto_rules: [versionId, successId, skipId], export: exportMode,
+        });
+        const response = res.json.mock.calls[0][0];
+        expect(res.status).toHaveBeenCalledWith(200);
+        expect(response.statistics).toEqual({
+            status: "FAILED", total_rules: 31, passed_rules: 1, failed_rules: 1, skipped_rules: 29, total_issues: 2,
+        });
+        expect(Object.keys(response).at(-1)).toBe("statistics");
+        if (exportMode === "xml") {
+            const xml = jest.mocked(reportPortalClient.importLaunch).mock.calls[0][0].xml;
+            expect((xml.match(/<test /g) ?? []).length).toBe(response.statistics.total_rules);
+            for (const [status, count] of [["PASS", 1], ["FAIL", 1], ["SKIP", 29]] as const) {
+                expect((xml.match(new RegExp(`<status status="${status}"`, "g")) ?? []).length -
+                    (xml.match(new RegExp(`<suite[^>]*>\\s*<status status="${status}"`, "g")) ?? []).length).toBe(count);
+            }
+        }
+    });
+    test.each([undefined, "xml"] as const)("mode %s statistics omit excluded rules and findings without calling them passed", async (exportMode) => {
+        const baseline = await request(validate, { file_content: content, auto_rules: [versionId] });
+        const manualId: string = baseline.json.mock.calls[0][0].rules.manual[0].id;
+        const res = await request(validate, {
+            file_content: content, auto_rules: [versionId, successId], exclude_auto_rules: [versionId],
+            manual_rules: [manualId], exclude_manual_rules: [manualId],
+            exclude_issues: [{ rule_id: successId, line_number: 5 }, { rule_id: successId, line_number: 8 }],
+            export: exportMode,
+        });
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+            statistics: { status: "SKIPPED", total_rules: 0, passed_rules: 0, failed_rules: 0, skipped_rules: 0, total_issues: 0 },
+        }));
+    });
+    test("partially excluded findings leave their failed rule and only retained issues counted", async () => {
+        const res = await request(validate, {
+            file_content: content, auto_rules: [versionId, successId], manual_rules: ["not-selected"],
+            exclude_issues: [{ rule_id: successId, line_number: 5 }],
+        });
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+            statistics: { status: "FAILED", total_rules: 2, passed_rules: 1, failed_rules: 1, skipped_rules: 0, total_issues: 1 },
+        }));
+    });
+    test.each([
+        { auto_rules: [versionId], manual_rules: ["not-selected"], expected: { status: "PASSED", total_rules: 1, passed_rules: 1, skipped_rules: 0 } },
+        { auto_rules: [skipId], manual_rules: ["not-selected"], expected: { status: "SKIPPED", total_rules: 1, passed_rules: 0, skipped_rules: 1 } },
+    ])("clean validation reports $expected.status without counting skips as issues", async ({ expected, ...selection }) => {
+        jest.mocked(fetchRepoMap).mockResolvedValue(null);
+        const res = await request(validate, { file_content: content, ...selection });
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+            statistics: { ...expected, failed_rules: 0, total_issues: 0 },
+        }));
+    });
+    test("a parser failure cannot mark unexecuted rules passed", async () => {
+        const res = await request(validate, {
+            file_content: "swagger: [", auto_rules: [versionId, structureId], manual_rules: ["not-selected"],
+        });
+        expect(res.status).toHaveBeenCalledWith(400);
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+            statistics: { status: "FAILED", total_rules: 2, passed_rules: 0, failed_rules: 0, skipped_rules: 2, total_issues: 1 },
+        }));
+    });
 });
 
 test("selection, exclusions and counts are unchanged for a native Swagger input", async () => {
