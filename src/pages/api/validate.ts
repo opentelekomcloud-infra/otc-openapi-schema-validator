@@ -11,7 +11,7 @@ import { getSeverityLabel } from "@/utils/mapSeverity";
 import { giteaClient } from '@/clients/gitea';
 import { requireApiAuth } from "@/lib/apiAuth";
 import { diagnosticLineNumber } from "@/lib/openapi/sourceMap";
-import { diagnosticRuleId } from "@/lib/export/ruleOutcomes";
+import { apiValidationStatistics, diagnosticRuleId } from "@/lib/export/ruleOutcomes";
 import {
   exclusionReason, exclusionRuleId, parseIssueExclusions, parseRuleExclusions,
   type IssueExclusion, type RuleExclusion,
@@ -313,7 +313,10 @@ export default async function handler(
     };
     const parserError = diagnostics.find((diagnostic) => diagnostic.source === "parser" && diagnostic.severity === "error");
     if (parserError) {
-      return res.status(400).json({ ...validationResult, error: parserError.message });
+      return res.status(400).json({
+        ...validationResult, error: parserError.message,
+        ...(!exportMode || exportMode === "xml" ? { statistics: apiValidationStatistics(diagnostics, auto, manual) } : {}),
+      });
     }
 
     const retainedDiagnostics: typeof diagnostics = [];
@@ -336,12 +339,13 @@ export default async function handler(
       .filter((id): id is string => id !== undefined));
     const fullyExcludedRuleIds = new Set([...excludedRuleIds].filter((id) =>
       !retainedDiagnostics.some((diagnostic) => diagnosticRuleId(diagnostic) === id)));
+    const reportAuto = auto.filter((rule) => !fullyExcludedRuleIds.has(rule.id));
+    const statistics = apiValidationStatistics(retainedDiagnostics, reportAuto, manual);
     log.debug('issue exclusions', { excluded: excludedDiagnostics.length, retained: retainedDiagnostics.length });
 
     // Export options
     if (exportMode === 'xml' || exportMode === 'robot') {
-      const selectedRulesMap: Record<string, any> = Object.fromEntries(auto
-        .filter(rule => rule.id && !fullyExcludedRuleIds.has(rule.id)).map(rule => [rule.id, rule]));
+      const selectedRulesMap: Record<string, any> = Object.fromEntries(reportAuto.map(rule => [rule.id, rule]));
       const xml = buildRobotXml(retainedDiagnostics, selectedRulesMap, manual, specText, true);
       log.debug('export xml built: ', { xml_len: xml.length, diagnostics_count: retainedDiagnostics.length });
       if (exportMode === 'robot') {
@@ -379,6 +383,7 @@ export default async function handler(
         conversion: { converted: false },
         ...excludedResult,
         ...exclusionMetadata,
+        statistics,
       });
     }
 
@@ -391,7 +396,7 @@ export default async function handler(
 
     // Default JSON response
     log.debug('response', { mode: 'json', ms: Date.now() - t0, diagnostics: retainedDiagnostics.length });
-    return res.status(200).json(filteredValidationResult);
+    return res.status(200).json({ ...filteredValidationResult, statistics });
   } catch (error: any) {
     console.error('Validate route error:', error);
     return res.status(500).json({ error: error?.message || 'Unknown error' });

@@ -47,3 +47,28 @@ export function ruleOutcomeSummary(diagnostics: readonly ExportDiagnostic[]) {
       .map(diagnosticRuleId).filter((id): id is string => id !== undefined)),
   };
 }
+
+export function apiValidationStatistics(
+  diagnostics: readonly ExportDiagnostic[],
+  automaticRules: readonly { id: string }[],
+  manualRules: readonly { id: string }[],
+) {
+  const { documentFailed, failedRuleIds, skippedRuleIds } = ruleOutcomeSummary(diagnostics);
+  let passed = 0;
+  let failed = 0;
+  let skipped = manualRules.length;
+  for (const rule of automaticRules) {
+    if (failedRuleIds.has(rule.id)) failed += 1;
+    else if (documentFailed || skippedRuleIds.has(rule.id)) skipped += 1;
+    else passed += 1;
+  }
+  const totalIssues = diagnostics.filter((diagnostic) => !isSkippedRule(diagnostic)).length;
+  return {
+    status: totalIssues > 0 ? "FAILED" : passed > 0 ? "PASSED" : "SKIPPED",
+    total_rules: automaticRules.length + manualRules.length,
+    passed_rules: passed,
+    failed_rules: failed,
+    skipped_rules: skipped,
+    total_issues: totalIssues,
+  };
+}

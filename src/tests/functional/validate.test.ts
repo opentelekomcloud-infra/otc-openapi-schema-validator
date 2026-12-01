@@ -43,6 +43,10 @@ interface ApiResult {
     error?: string;
     success?: boolean;
     launch?: { id: string };
+    statistics: {
+        status: string; total_rules: number; passed_rules: number;
+        failed_rules: number; skipped_rules: number; total_issues: number;
+    };
     conversion: { converted: boolean };
     diagnostics: { from: number; to: number; lineNumber: number; severity: string; source?: string; message: string }[];
     rules: {
@@ -294,9 +298,15 @@ describe.each<Dialect>(["swagger2", "openapi3"])("%s isolated native HTTP source
         const content = readFixtureContent(dialect);
         const { status, json } = await post({ ...sourceBody(source, content, dialect), export: "xml" });
         expect(status).toBe(200);
-        expect(json).toEqual({ success: true, launch: { id: "isolated-launch" }, conversion: { converted: false } });
+        expect(json).toEqual({
+            success: true, launch: { id: "isolated-launch" }, conversion: { converted: false },
+            statistics: expect.objectContaining({ status: "FAILED", total_rules: 95, skipped_rules: 28, total_issues: 14 }),
+        });
         expect(reportPortalClient.importLaunch).toHaveBeenCalledTimes(1);
         const xml = jest.mocked(reportPortalClient.importLaunch).mock.calls[0][0].xml;
+        const tests = xml.match(/<test\b[\s\S]*?<\/test>/g) ?? [];
+        expect(json.statistics.passed_rules).toBe(tests.filter((test) => test.includes('<status status="PASS"')).length);
+        expect(json.statistics.failed_rules).toBe(tests.filter((test) => test.includes('<status status="FAIL"')).length);
         expect(xml.match(/<test id="[^"]+" name="Rule /g)).toHaveLength(67);
         expect(xml.match(/<status status="SKIP" /g)).toHaveLength(29); // 28 manual cases and their suite
         for (const rule of rules) expect(xml.match(new RegExp(`name="Rule ${rule.id}(?: -|")`, "g"))).toHaveLength(1);

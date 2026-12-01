@@ -178,6 +178,7 @@ Validate an OpenAPI spec (YAML/JSON) from **raw content** or a **path/URL**.
 - All exclusion types support an optional string `reason`. Automatic and manual rule exclusions accept both legacy ID strings and `{ "rule_id": "...", "reason": "..." }` objects, including mixed arrays. Reasons are metadata, not part of exclusion matching. Invalid reasons or conflicting reasons for duplicate exclusions return **400**. When reasons are supplied, JSON validation and ReportPortal-import responses preserve the normalized configuration in `exclusions`; legacy requests retain their response shape.
 - In the UI, import/export API exclusions JSON preserves reasons, editable in the exclusions manager. Manual checks have a separate **Exclude from reports** control and optional reason: exclusion does not mark a check reviewed or passed. Excluded manual checks are omitted from PDF, Robot and ReportPortal reports. An imported JSON without `exclude_manual_rules` leaves current manual exclusions unchanged; an explicit empty array clears them.
 - `export: "xml"` builds **Robot XML** and imports a launch to **ReportPortal** (defaults used in server: project `openapi`, dynamic launch name/description). Response includes the created launch payload.
+- Default validation JSON and `export: "xml"` responses end with a `statistics` object: `status` (`FAILED`, `PASSED`, or `SKIPPED`), `total_rules`, `passed_rules`, `failed_rules`, `skipped_rules`, and `total_issues`. Counts use selected rules after exclusions, with one outcome per rule; manual API checks and unavailable baseline checks are skipped. Rules with all findings explicitly excluded are omitted, not counted as passed. Issues count retained violations, not SKIP diagnostics. Any retained violation makes status `FAILED`; without violations, at least one passed rule gives `PASSED`, otherwise `SKIPPED`. Parser-error JSON also reports statistics: unexecuted rules are skipped, and the document error counts as an issue rather than a failed rule. Robot XML responses are unchanged.
 - `export: "robot"` returns **Robot Framework XML** directly in the response body (`Content-Type: application/xml; charset=utf-8`, attachment filename `robot-report.xml`), without importing to ReportPortal. It uses the same report builder as the UI download and ReportPortal export; manual checks are **SKIP** in API reports.
 - `export: "pdf"` requires `out`; without it the API returns **400**. With `out`, it currently returns **501** (use the UI PDF export instead).
 
@@ -204,6 +205,14 @@ The former POST `/api/convert` endpoint now returns **410 Gone** after authentic
     "auto_total": 1,
     "manual_selected": 0,
     "auto_selected": 1
+  },
+  "statistics": {
+    "status": "FAILED",
+    "total_rules": 1,
+    "passed_rules": 0,
+    "failed_rules": 1,
+    "skipped_rules": 0,
+    "total_issues": 1
   }
 }
 ```
