@@ -48,6 +48,8 @@ const HomePage = () => {
     const retainedDiagnostics = useMemo(() => diagnostics.filter((diagnostic) =>
         !isIssueExcluded(diagnosticContent, diagnostic, mutedIssues)), [diagnostics, diagnosticContent, mutedIssues]);
     const visibleDiagnostics = useMemo(() => retainedDiagnostics.filter((diagnostic) => !isSkippedRule(diagnostic)), [retainedDiagnostics]);
+    const mutedDiagnostics = useMemo(() => diagnostics.filter((diagnostic) =>
+        isIssueExcluded(diagnosticContent, diagnostic, mutedIssues)), [diagnostics, diagnosticContent, mutedIssues]);
     const exportRules = useMemo(() => {
         const retainedIds = new Set(retainedDiagnostics.map(diagnosticRuleId));
         const excludedIds = new Set(diagnostics.filter((diagnostic) =>
@@ -295,6 +297,10 @@ const HomePage = () => {
         setMutedIssues((current) => current.some((entry) => sameIssueExclusion(entry, exclusion))
             ? current : [...current, exclusion]);
     };
+    const handleUnmute = (exclusion: IssueExclusion) =>
+        setMutedIssues((current) => current.filter((entry) => !sameIssueExclusion(entry, exclusion)));
+    const handleIssueReasonChange = (exclusion: IssueExclusion, reason: string) =>
+        setMutedIssues((current) => current.map((entry) => sameIssueExclusion(entry, exclusion) ? { ...entry, reason } : entry));
     const handleDiagnosticClick = (diagnostic: Diagnostic) => {
         const view = editorViewRef.current;
         if (!view) return;
@@ -372,6 +378,8 @@ const HomePage = () => {
                         onClick={() => setActiveTab("issues")}>Issues ({visibleDiagnostics.length})</scale-tab-header>
                     <scale-tab-panel slot="panel" hidden={activeTab !== "issues"}>
                         <IssuesPanel ref={issuesRef} diagnostics={visibleDiagnostics}
+                            mutedDiagnostics={mutedDiagnostics} mutedIssues={mutedIssues}
+                            onUnmute={handleUnmute} onIssueReasonChange={handleIssueReasonChange}
                             content={editorViewRef.current?.state.doc.toString() ?? code}
                             isLinting={isLinting} lintError={lintError} hasDocument={hasDocument}
                             rulesSelected={selectedRules.length} onNavigate={handleDiagnosticClick}
@@ -406,9 +414,8 @@ const HomePage = () => {
                 onRuleReasonChange={(id, reason) => setAutoExclusionReasons((current) => ({ ...current, [id]: reason }))}
                 onManualReasonChange={(id, reason) => setManualExclusions((current) => current.map((entry) =>
                     exclusionRuleId(entry) === id ? ruleExclusion(id, reason) : entry))}
-                onIssueReasonChange={(exclusion, reason) => setMutedIssues((current) => current.map((entry) =>
-                    sameIssueExclusion(entry, exclusion) ? { ...entry, reason } : entry))}
-                onUnmute={(exclusion) => setMutedIssues((current) => current.filter((entry) => !sameIssueExclusion(entry, exclusion)))}
+                onIssueReasonChange={handleIssueReasonChange}
+                onUnmute={handleUnmute}
                 onUnmuteAll={() => setMutedIssues([])} /> : <>
                 <p className="muted">Export all {visibleDiagnostics.length} issues and the current manual checklist. Display filters do not affect the report.</p>
                 {mutedCount > 0 && <p>{mutedCount} muted issues are excluded from all reports.</p>}

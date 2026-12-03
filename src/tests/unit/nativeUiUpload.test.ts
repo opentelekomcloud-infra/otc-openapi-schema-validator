@@ -247,13 +247,13 @@ test("startup checks do not delay local results and successful probes automatica
         element.getAttribute("aria-label")?.startsWith("Mute "));
     if (!mute) throw new Error("Expected local finding mute control");
     await act(async () => mute.click());
-    expect(container.textContent).toContain("Muted issues (1)");
+    expect(container.textContent).toContain("Manage exclusions");
     await act(async () => finish());
     await waitFor(() => jest.mocked(fetchSpecFromGitea).mock.calls.length === 1 &&
         !container.textContent?.includes("Validating specification..."));
     expect(container.textContent).not.toContain("Checking Gitea connection.");
     expect(container.textContent).not.toContain("Gitea checks skipped");
-    expect(container.textContent).toContain("Muted issues (1)");
+    expect(container.textContent).toContain("Manage exclusions");
     expect(editor().state.doc.toString()).toBe(source);
     expect(lint.mock.calls.at(-1)?.[0]).toBe(selected);
 });
@@ -311,7 +311,7 @@ test("issue exclusions imported during startup are matched after the final autom
         diagnostics: [{ ...finding("Late baseline finding"), source: `Rule ${rule.id}` }],
     }));
     await act(async () => finish());
-    await waitFor(() => Boolean(container.textContent?.includes("Muted issues (1)")));
+    await waitFor(() => Boolean(container.textContent?.includes("Manage exclusions")));
     expect(container.textContent).not.toContain("Late baseline finding");
     expect(container.textContent).not.toContain("Checking Gitea connection.");
 });
@@ -331,6 +331,55 @@ async function editReason(label: string, value: string) {
     });
 }
 
+test("Issues toggles muted findings, shares editable reasons with API exclusions, and unmutes without revalidation", async () => {
+    const [first, second] = rules;
+    const source = "openapi: 3.0.3\ninfo: {}\npaths: {}\n";
+    const findings = [
+        { ...finding("Muted first breach"), source: `Rule ${first.id}` },
+        { ...finding("Muted same-line breach"), source: `Rule ${first.id}`, from: 1, to: 2 },
+        { ...finding("Retained breach"), source: `Rule ${second.id}`, from: source.indexOf("info:"), to: source.indexOf("info:") + 1 },
+    ];
+    lint.mockImplementation(() => async () => ({ diagnostics: findings }));
+    await select([first, second]);
+    await upload(source);
+    await loaded(source);
+    const lintCalls = lint.mock.calls.length;
+    await act(async () => button(`Mute ${first.id} on line 1`).click());
+    const chooseView = async (value: string) => {
+        const tab = container.querySelector<HTMLButtonElement>(`[role="tab"][data-issue-view="${value}"]`);
+        if (!tab) throw new Error("Missing issue view tab");
+        await act(async () => tab.click());
+    };
+    await chooseView("muted");
+    expect([...container.querySelectorAll(".issuePreview")].map((element) => element.textContent))
+        .toEqual(["Muted first breach", "Muted same-line breach"]);
+    expect(diagnosticCount(editor().state)).toBe(1);
+    const label = `Exclusion reason for ${first.id} on line 1`;
+    await editReason(label, "Intentional contract ");
+    expect([...container.querySelectorAll<HTMLTextAreaElement>("tbody textarea")].map((element) => element.value))
+        .toEqual(["Intentional contract ", "Intentional contract "]);
+    await act(async () => button("Manage exclusions").click());
+    expect(exclusionsJson().exclude_issues).toEqual([{ rule_id: first.id, line_number: 1, reason: "Intentional contract " }]);
+    await editReason(label, "Updated in exclusions");
+    await closeDialog();
+    expect(container.querySelector<HTMLTextAreaElement>("tbody textarea")?.value).toBe("Updated in exclusions");
+    for (const [label, exporter] of [
+        ["Export to PDF", exportPDF], ["Export to Robot Framework", exportRobotFramework], ["Export to ReportPortal", exportReportPortal],
+    ] as const) {
+        await act(async () => button("Export").click());
+        await act(async () => button(label).click());
+        expect(jest.mocked(exporter).mock.calls.at(-1)?.[0].map((entry: Diagnostic) => entry.message)).toEqual(["Retained breach"]);
+    }
+    await act(async () => button(`Unmute ${first.id} on line 1`).click());
+    expect(container.textContent).toContain("No muted issues.");
+    await waitFor(() => diagnosticCount(editor().state) === 3);
+    expect(diagnosticCount(editor().state)).toBe(3);
+    await chooseView("unmuted");
+    expect(container.querySelectorAll(".issuePreview")).toHaveLength(3);
+    expect(container.querySelector(".issueReasonColumn")).toBeNull();
+    expect(lint).toHaveBeenCalledTimes(lintCalls);
+});
+
 test("imported and edited exclusion reasons round-trip without revalidation or marking excluded manual checks passed", async () => {
     const [first, second] = rules;
     lint.mockImplementation(() => async () => ({ diagnostics: [{ ...finding(first.id), source: `Rule ${first.id}` }] }));
@@ -349,8 +398,8 @@ test("imported and edited exclusion reasons round-trip without revalidation or m
         mockSelector.onExclusionsImported(imported.exclude_issues);
         mockSelector.onSelectionChange([first]);
     });
-    await waitFor(() => Boolean(container.textContent?.includes("Muted issues (1)")));
-    await act(async () => button("Muted issues (1)").click());
+    await waitFor(() => Boolean(container.textContent?.includes("Manage exclusions")));
+    await act(async () => button("Manage exclusions").click());
     expect(mockManualSelector.excludedRules).toEqual(imported.exclude_manual_rules);
     const calls = lint.mock.calls.length;
     await editReason(`Exclusion reason for automatic ${second.id}`, "Service ");
@@ -406,10 +455,10 @@ test("imported issue mutes replace previous mutes and ignore absent findings aft
             { rule_id: "NO-LONGER-EXISTS", line_number: 1 },
         ]);
     });
-    await waitFor(() => Boolean(container.textContent?.includes("Muted issues (1)")));
+    await waitFor(() => Boolean(container.textContent?.includes("Manage exclusions")));
     expect(container.querySelectorAll(".issuePreview")).toHaveLength(1);
     expect(container.querySelector(".issuePreview")?.textContent).toBe(first.id);
-    await act(async () => button("Muted issues (1)").click());
+    await act(async () => button("Manage exclusions").click());
     expect(exclusionsJson()).toEqual({
         ruleset: "imported", exclude_auto_rules: [], exclude_manual_rules: [], exclude_issues: [{ rule_id: second.id, line_number: 1 }],
     });
@@ -419,7 +468,7 @@ test("imported issue mutes replace previous mutes and ignore absent findings aft
         mockSelector.onExclusionsImported([{ rule_id: "UNKNOWN", line_number: 1 }]);
     });
     await waitFor(() => container.querySelectorAll(".issuePreview").length === 2);
-    expect(container.textContent).not.toContain("Muted issues (");
+    expect(container.querySelector('[role="tab"][data-issue-view="muted"]')?.textContent).toBe("Muted (0)");
 });
 
 test("muting uses rule and line across UI, gutter and all reports; exports unchecked rules and reversible API selectors", async () => {
@@ -488,7 +537,7 @@ test("muting uses rule and line across UI, gutter and all reports; exports unche
         expect(call?.[0].map((diagnostic: Diagnostic) => diagnostic.message)).toEqual(["another rule"]);
         expect(Object.values(call?.[1] ?? {}).map((rule: AutoRule) => rule.id)).toEqual([second.id]);
     }
-    await act(async () => button("Muted issues (3)").click());
+    await act(async () => button("Manage exclusions").click());
     await act(async () => button(`Unmute ${first.id} on line 1`).click());
     expect(document.activeElement).toBe(container.querySelector('textarea[aria-label="API exclusions JSON"]'));
     expect(exclusionsJson().exclude_issues).toEqual([{ rule_id: first.id, line_number: 2 }]);
@@ -530,7 +579,7 @@ test.each(["edit", "same file", "another file", "ruleset"])("issue mutes reset o
     }
     await waitFor(() => diagnosticCount(editor().state) === 1);
     expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
-    expect(container.textContent).not.toContain("Muted issues (");
+    expect(container.querySelector('[role="tab"][data-issue-view="muted"]')?.textContent).toBe("Muted (0)");
 });
 
 test("API exclusions include every unchecked rule when none are selected and clipboard failures are explicit", async () => {
