@@ -1,10 +1,10 @@
 "use client";
 
-import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { Diagnostic } from "@codemirror/lint";
 import { diagnosticRuleId } from "@/lib/export/ruleOutcomes";
 import { sourceLineNumber } from "@/lib/openapi/sourceMap";
-import { issueExclusionFor } from "@/lib/linter/issueExclusions";
+import { issueExclusionFor, sameIssueExclusion, type IssueExclusion } from "@/lib/linter/issueExclusions";
 import { getSeverityLabel, severityToDiagnosticMap } from "@/utils/mapSeverity";
 import { ScaleDialog, ScaleSearch, ScaleSelect } from "./ScaleControls";
 
@@ -24,11 +24,17 @@ type Props = {
     onMute?: (diagnostic: Diagnostic) => void;
     mutedCount?: number;
     onManageMuted?: () => void;
+    mutedDiagnostics?: readonly Diagnostic[];
+    mutedIssues?: readonly IssueExclusion[];
+    onUnmute?: (exclusion: IssueExclusion) => void;
+    onIssueReasonChange?: (exclusion: IssueExclusion, reason: string) => void;
     baselineUnavailable?: string | null;
     baselineChecking?: boolean;
     onRetryBaseline?: () => void;
 };
 const pageSize = 100;
+const noDiagnostics: readonly Diagnostic[] = [];
+const noExclusions: readonly IssueExclusion[] = [];
 const severityOptions = ["all", "critical", "high", "medium", "low"].map((value) => ({
     value, label: value === "all" ? "All severities" : value[0].toUpperCase() + value.slice(1),
 }));
@@ -59,11 +65,22 @@ function renderMessage(message: string): React.ReactNode {
 }
 
 const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
-    diagnostics, content, isLinting, lintError, hasDocument, rulesSelected, onNavigate, onConfigureRules,
+    diagnostics: unmutedDiagnostics, content, isLinting, lintError, hasDocument, rulesSelected, onNavigate, onConfigureRules,
     onMute, mutedCount = 0, onManageMuted,
+    mutedDiagnostics = noDiagnostics, mutedIssues = noExclusions, onUnmute, onIssueReasonChange,
     baselineUnavailable, baselineChecking = false, onRetryBaseline,
 }, ref) {
     const [query, setQuery] = useState("");
+    const [issueView, setIssueView] = useState("unmuted");
+    const viewId = useId();
+    const showingMuted = issueView === "muted";
+    const diagnostics = showingMuted ? mutedDiagnostics : unmutedDiagnostics;
+    const previousDiagnostics = useRef(diagnostics);
+    const previousView = useRef(issueView);
+    const exclusionFor = (diagnostic: Diagnostic) => {
+        const selector = issueExclusionFor(content, diagnostic);
+        return selector && mutedIssues.find((entry) => sameIssueExclusion(entry, selector));
+    };
     const [severity, setSeverity] = useState("all");
     const [groupBy, setGroupBy] = useState("none");
     const [sort, setSort] = useState("severity");
@@ -120,10 +137,16 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
         groups.set(key, entries);
     }
     useEffect(() => {
+        const previous = previousDiagnostics.current;
+        const changed = previousView.current !== issueView || previous.length !== diagnostics.length ||
+            previous.some((diagnostic, index) => diagnostic !== diagnostics[index]);
+        previousDiagnostics.current = diagnostics;
+        previousView.current = issueView;
+        if (!changed) return;
         setActive(null);
         setDetail(null);
         setPage(0);
-    }, [diagnostics]);
+    }, [diagnostics, issueView]);
     const changeFilter = (setValue: (value: string) => void) => (value: string) => {
         setValue(value);
         setPage(0);
@@ -146,15 +169,18 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
     };
     useImperativeHandle(ref, () => ({
         reveal(diagnostic) {
+            previousDiagnostics.current = unmutedDiagnostics;
+            previousView.current = "unmuted";
+            setIssueView("unmuted");
             setQuery("");
             setSeverity("all");
             setSort("line");
             setGroupBy("none");
-            const ordered = [...diagnostics].sort((a, b) => a.from - b.from);
+            const ordered = [...unmutedDiagnostics].sort((a, b) => a.from - b.from);
             setPage(Math.max(0, Math.floor(ordered.indexOf(diagnostic) / pageSize)));
             setActive(diagnostic);
         },
-    }), [diagnostics]);
+    }), [unmutedDiagnostics]);
     const select = (diagnostic: Diagnostic) => {
         setActive(diagnostic);
         onNavigate(diagnostic);
@@ -171,6 +197,7 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
     let empty: React.ReactNode;
     if (isLinting) empty = <p role="status">Validating specification...</p>;
     else if (lintError) empty = <p role="alert">{lintError}</p>;
+    else if (showingMuted && !diagnostics.length) empty = <><h2>No muted issues.</h2><p>Mute an issue to see it here and add a reason.</p></>;
     else if (!diagnostics.length && !hasDocument) empty = <>
         <h2>Start with a specification</h2><p>Load a YAML file or paste it into the editor.</p>
     </>;
@@ -188,6 +215,22 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
 
     return <div className="issuesPanel">
         <div className="panelToolbar">
+            <div className="issueViewTabs" role="tablist" aria-label="Issue view">
+                {(["unmuted", "muted"] as const).map((view) => <button key={view} type="button" role="tab"
+                    id={`${viewId}-${view}`} aria-selected={issueView === view} aria-controls={`${viewId}-results`}
+                    tabIndex={issueView === view ? 0 : -1} data-issue-view={view}
+                    onClick={() => changeFilter(setIssueView)(view)}
+                    onKeyDown={(event) => {
+                        const next = event.key === "Home" ? "unmuted" : event.key === "End" ? "muted"
+                            : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (view === "muted" ? "unmuted" : "muted") : null;
+                        if (!next) return;
+                        event.preventDefault();
+                        changeFilter(setIssueView)(next);
+                        event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-issue-view="${next}"]`)?.focus();
+                    }}>
+                    {view === "unmuted" ? `Unmuted (${unmutedDiagnostics.length})` : `Muted (${mutedDiagnostics.length})`}
+                </button>)}
+            </div>
             <div className="filterGrid">
                 <ScaleSearch label="Search issues" value={query} onChange={changeFilter(setQuery)} />
                 <ScaleSelect label="Severity" value={severity} options={severityOptions} onChange={changeFilter(setSeverity)} />
@@ -202,7 +245,7 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
                 <span role="status">{isLinting ? "Results pending" : `${filtered.length} of ${diagnostics.length} issues`}</span>
                 <div className="inlineActions">
                     {mutedCount > 0 && onManageMuted && <scale-button variant="secondary" size="small"
-                        onClick={onManageMuted}>Muted issues ({mutedCount})</scale-button>}
+                        onClick={onManageMuted}>Manage exclusions</scale-button>}
                     <scale-button variant="secondary" size="small" disabled={!filtered.length || isLinting || Boolean(lintError)}
                         onClick={() => move(-1)}>Previous issue</scale-button>
                     <scale-button variant="secondary" size="small" disabled={!filtered.length || isLinting || Boolean(lintError)}
@@ -219,16 +262,19 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
                     onClick={onRetryBaseline}>Retry Gitea connection</scale-button>}
             </div>}
         </div>
-        <div className="panelScroll" aria-label="Validation results">
+        <div className="panelScroll" aria-label="Validation results" role="tabpanel"
+            id={`${viewId}-results`} aria-labelledby={`${viewId}-${issueView}`} tabIndex={0}>
             {empty ? <div className="emptyState">{empty}</div> : [...groups].map(([key, entries]) =>
                 <section key={key} className="issueGroup">
                     {key && <h3 className="issueGroupHeading">{key} <span>({allGroups.get(key)?.length} total · {entries.length} on this page)</span></h3>}
-                    <table className="workspaceTable issuesTable">
+                    <table className={`workspaceTable issuesTable${showingMuted ? " mutedResultsTable" : ""}`}>
                         <caption className="visuallyHidden">{key || "Lint issues"}</caption>
                         <thead><tr><th scope="col">Line</th><th scope="col">Rule</th><th scope="col">Issue</th>
                             <th scope="col">Severity</th>
+                            {showingMuted && <th scope="col" className="issueReasonColumn">Reason</th>}
                             <th scope="col" className="issueDetailsColumn"><span className="visuallyHidden">Details</span></th>
-                            {onMute && <th scope="col" className="issueMuteColumn"><span className="visuallyHidden">Mute</span></th>}</tr></thead>
+                            {(showingMuted ? onUnmute : onMute) && <th scope="col" className="issueMuteColumn">
+                                <span className="visuallyHidden">{showingMuted ? "Unmute" : "Mute"}</span></th>}</tr></thead>
                         <tbody>{entries.map((diagnostic) => <tr key={diagnostics.indexOf(diagnostic)}
                             ref={(element) => { if (element) rows.current.set(diagnostic, element); else rows.current.delete(diagnostic); }}
                             data-active={active === diagnostic}
@@ -247,10 +293,29 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
                             <td><span className="issuePreview" title={diagnostic.message}>{renderMessage(diagnostic.message)}</span></td>
                             <td><span className="severityLabel" data-severity={diagnostic.severity}>
                                 <span aria-hidden="true" className="severityDot" />{getSeverityLabel(diagnostic.severity)}</span></td>
+                            {showingMuted && <td>
+                                <textarea className="exclusionsJson exclusionReason issueReason" rows={2}
+                                    aria-label={`Exclusion reason for ${diagnosticRuleId(diagnostic)} on line ${line(diagnostic)}`}
+                                    value={exclusionFor(diagnostic)?.reason ?? ""} readOnly={!onIssueReasonChange}
+                                    onClick={(event) => event.stopPropagation()}
+                                    onChange={(event) => {
+                                        const exclusion = exclusionFor(diagnostic);
+                                        if (exclusion) onIssueReasonChange?.(exclusion, event.target.value);
+                                    }} />
+                            </td>}
                             <td><button className="textAction" onClick={(event) => {
                                 event.stopPropagation(); setDetail(diagnostic);
                             }} aria-label={`Details for issue on line ${line(diagnostic)}`}>Details</button></td>
-                            {onMute && <td>
+                            {showingMuted ? onUnmute && <td>
+                                {exclusionFor(diagnostic) && <button className="textAction"
+                                    title="Unmute all findings of this rule on this line"
+                                    aria-label={`Unmute ${diagnosticRuleId(diagnostic)} on line ${line(diagnostic)}`}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        const exclusion = exclusionFor(diagnostic);
+                                        if (exclusion) onUnmute(exclusion);
+                                    }}><scale-icon-action-show-password aria-hidden="true" /></button>}
+                            </td> : onMute && <td>
                                 {issueExclusionFor(content, diagnostic) && <button className="textAction"
                                     title="Mute all findings of this rule on this line until the source changes"
                                     aria-label={`Mute ${diagnosticRuleId(diagnostic)} on line ${line(diagnostic)}`}
@@ -270,7 +335,12 @@ const IssuesPanel = forwardRef<IssuesPanelHandle, Props>(function IssuesPanel({
         {detail && <ScaleDialog heading="Issue details" onClose={() => setDetail(null)}>
             <p className="muted">{detail.source} · Line {sourceLineNumber(content, detail.from)} · {getSeverityLabel(detail.severity)}</p>
             <p className="fullMessage">{renderMessage(detail.message)}</p>
-            {onMute && issueExclusionFor(content, detail) && <scale-button variant="secondary" onClick={() => {
+            {showingMuted && onUnmute && exclusionFor(detail) ? <scale-button variant="secondary" onClick={() => {
+                const exclusion = exclusionFor(detail);
+                if (exclusion) onUnmute(exclusion);
+                setDetail(null);
+            }}><scale-icon-action-show-password aria-hidden="true" />Unmute this rule on this line</scale-button>
+                : !showingMuted && onMute && issueExclusionFor(content, detail) && <scale-button variant="secondary" onClick={() => {
                 onMute(detail); setDetail(null);
             }}><scale-icon-action-hide-password aria-hidden="true" />Mute this rule on this line</scale-button>}
             <scale-button slot="action" variant="secondary" onClick={() => { select(detail); setDetail(null); }}>Go to source</scale-button>

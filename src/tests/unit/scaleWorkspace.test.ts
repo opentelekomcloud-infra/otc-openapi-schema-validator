@@ -29,6 +29,12 @@ afterEach(async () => {
     jest.restoreAllMocks();
 });
 async function choice(label: string, value: string) {
+    if (label === "Issue view") {
+        const tab = container.querySelector<HTMLButtonElement>(`[role="tab"][data-issue-view="${value}"]`);
+        if (!tab) throw new Error(`Missing issue tab ${value}`);
+        await act(async () => tab.click());
+        return;
+    }
     const element = container.querySelector<HTMLScaleDropdownSelectElement>(`scale-dropdown-select[label="${label}"]`);
     if (!element) throw new Error(`Missing Scale select ${label}`);
     await act(async () => {
@@ -222,6 +228,98 @@ test("copying selected issue ID/message does not navigate or clear selection, bu
     expect(selection.isCollapsed).toBe(true);
     await act(async () => row.click());
     expect(navigate).toHaveBeenCalledTimes(3);
+});
+
+test("issue view tabs expose selection and support arrow, Home and End keyboard navigation", async () => {
+    await act(async () => root.render(panel({ diagnostics: [diagnostics[0]], mutedDiagnostics: [diagnostics[1]] })));
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tablist"][aria-label="Issue view"] [role="tab"]')];
+    expect(tabs).toHaveLength(2);
+    expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+    for (const [index, key, selected] of [
+        [0, "ArrowRight", 1], [1, "ArrowLeft", 0], [0, "End", 1], [1, "Home", 0],
+    ] as const) {
+        await act(async () => tabs[index].dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+        expect(document.activeElement).toBe(tabs[selected]);
+        expect(tabs[selected].getAttribute("aria-selected")).toBe("true");
+        expect(tabs[selected].tabIndex).toBe(0);
+        expect(tabs[1 - selected].tabIndex).toBe(-1);
+        expect(container.querySelector('[role="tabpanel"]')?.getAttribute("aria-labelledby")).toBe(tabs[selected].id);
+    }
+});
+
+test("muted view keeps filters, edits reasons without navigating, and supports details and unmute", async () => {
+    const muted = diagnostics.slice(0, 3);
+    const exclusions = muted.map((diagnostic) => ({
+        rule_id: diagnostic.source!.split(" ")[1], line_number: diagnostic.from / 2 + 1, reason: "Intentional",
+    }));
+    const navigate = jest.fn();
+    const reasonChanged = jest.fn();
+    const unmute = jest.fn();
+    function Harness() {
+        const [entries, setEntries] = React.useState(exclusions);
+        return panel({
+            diagnostics: [diagnostics[4]], mutedDiagnostics: [...muted], mutedIssues: entries, onNavigate: navigate,
+            onUnmute: unmute, onMute: jest.fn(), onIssueReasonChange: (exclusion, reason) => {
+                reasonChanged(exclusion, reason);
+                setEntries((previous) => previous.map((entry) => entry === exclusion ? { ...entry, reason } : entry));
+            },
+        });
+    }
+    await act(async () => root.render(React.createElement(Harness)));
+    expect(container.querySelector(".issueReasonColumn")).toBeNull();
+    await choice("Issue view", "muted");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(3);
+    expect(container.querySelector(".issueReasonColumn")?.textContent).toBe("Reason");
+    await choice("Severity", "critical");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(2);
+    await search("Search issues", "Issue 2");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+    const textarea = container.querySelector<HTMLTextAreaElement>("tbody textarea");
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    if (!textarea || !setter) throw new Error("Missing muted issue reason");
+    await act(async () => {
+        textarea.click();
+        setter.call(textarea, "Updated reason ");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(reasonChanged).toHaveBeenLastCalledWith(exclusions[2], "Updated reason ");
+    expect(container.querySelector<HTMLTextAreaElement>("tbody textarea")?.value).toBe("Updated reason ");
+    await click("Details");
+    expect(container.querySelector("scale-modal .fullMessage")?.textContent).toBe("Issue 2");
+    await click("Unmute this rule on this line");
+    expect(unmute).toHaveBeenCalledWith({ ...exclusions[2], reason: "Updated reason " });
+    await choice("Severity", "all");
+    await search("Search issues", "");
+    await choice("Issue view", "unmuted");
+    expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(container.querySelector(".issueReasonColumn")).toBeNull();
+});
+
+test("muted reason edits on later pages preserve pagination and gutter reveal returns to unmuted issues", async () => {
+    const ref = createRef<IssuesPanelHandle>();
+    const issue = diagnostics[104];
+    const exclusion = { rule_id: issue.source!.split(" ")[1], line_number: 105, reason: "" };
+    const props = {
+        diagnostics: [diagnostics[0]], mutedDiagnostics: diagnostics, mutedIssues: [exclusion],
+        onUnmute: jest.fn(), onIssueReasonChange: jest.fn(),
+    };
+    await act(async () => root.render(React.cloneElement(panel(props), { ref })));
+    await choice("Issue view", "muted");
+    await choice("Sort by", "line");
+    await click("Next page");
+    expect(container.textContent).toContain("Page 2 of 3");
+    await act(async () => root.render(React.cloneElement(panel({
+        ...props, mutedDiagnostics: [...diagnostics], mutedIssues: [{ ...exclusion, reason: "Edited" }],
+    }), { ref })));
+    expect(container.textContent).toContain("Page 2 of 3");
+    await act(async () => ref.current?.reveal(diagnostics[0]));
+    expect(container.querySelector(".issueReasonColumn")).toBeNull();
+    expect(container.querySelector('tr[data-active="true"] .issuePreview')?.textContent).toBe("Issue 0");
+    await choice("Issue view", "muted");
+    await act(async () => root.render(React.cloneElement(panel({ ...props, mutedDiagnostics: [] }), { ref })));
+    expect(container.textContent).toContain("No muted issues.");
+    expect(container.textContent).not.toContain("No lint issues.");
 });
 
 test("full issue details use Scale modal close events and keep the original message intact", async () => {

@@ -82,7 +82,16 @@ button:focus-visible, summary:focus-visible {
 .issuesTable th:nth-child(2) { width: 23%; }
 .issuesTable th:nth-child(4) { width: 16%; }
 .issuesTable .issueDetailsColumn { width: 3rem; }
-.issuesTable .issueMuteColumn { width: 2rem; }
+.issuesTable .issueMuteColumn { width: 3rem; }
+.issuesTable th:last-child, .issuesTable td:last-child { padding-right: 16px; }
+.issueViewTabs { display: flex; gap: var(--scl-spacing-16, 16px); margin-bottom: var(--scl-spacing-16, 16px); border-bottom: 1px solid var(--telekom-color-ui-faint, #ddd); }
+.issueViewTabs [role="tab"] { padding: 8px 12px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--telekom-color-text-and-icon-additional, #555); cursor: pointer; }
+.issueViewTabs [role="tab"][aria-selected="true"] { border-bottom-color: var(--telekom-color-primary-standard, #e20074); color: var(--telekom-color-text-and-icon-standard, #191919); font-weight: bold; }
+.mutedResultsTable { min-width: 48rem; }
+.mutedResultsTable th:nth-child(2) { width: 20%; }
+.mutedResultsTable th:nth-child(4) { width: 12%; }
+.mutedResultsTable .issueReasonColumn { width: 24%; }
+.mutedResultsTable .issueReason { display: block; min-width: 0; margin: 0; padding: 6px; }
 .issuesTable tr { cursor: pointer; }
 .issuesTable tbody tr:hover { background: var(--telekom-color-ui-state-fill-hovered); }
 .issuesTable tr[data-active="true"] {
